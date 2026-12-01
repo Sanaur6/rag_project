@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
-from api import app
+from api import AUTH_COOKIE_NAME, app
 from src.auth import authenticate_user, token_matches
 from src.database import (
     create_login_session,
@@ -63,6 +63,37 @@ def test_api_accepts_matching_bearer_token(client, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_admin_can_preview_text_document(client, monkeypatch, tmp_path):
+    docs_folder = tmp_path / "documents"
+    docs_folder.mkdir()
+    (docs_folder / "policy.txt").write_text("Previewable policy text.", encoding="utf-8")
+    database_path = tmp_path / "assistant.sqlite3"
+    monkeypatch.setenv("DOCS_FOLDER", str(docs_folder))
+    monkeypatch.setenv("APP_DATABASE_PATH", str(database_path))
+    session_token, _ = create_login_session("admin", database_path)
+    client.cookies.set(AUTH_COOKIE_NAME, session_token)
+
+    response = client.get("/documents/policy.txt/preview")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "filename": "policy.txt",
+        "file_type": "TXT",
+        "content": "Previewable policy text.",
+    }
+
+
+def test_document_preview_requires_admin_session(client, monkeypatch, tmp_path):
+    database_path = tmp_path / "assistant.sqlite3"
+    monkeypatch.setenv("APP_DATABASE_PATH", str(database_path))
+    session_token, _ = create_login_session("user", database_path)
+    client.cookies.set(AUTH_COOKIE_NAME, session_token)
+
+    response = client.get("/documents/policy.txt/preview")
+
+    assert response.status_code == 403
 
 
 def test_streamlit_fails_closed_without_user_credentials(monkeypatch):

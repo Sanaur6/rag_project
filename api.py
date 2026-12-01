@@ -18,6 +18,7 @@ from src.database import (
     save_feedback,
     validate_login_session,
 )
+from src.loader import SUPPORTED_EXTENSIONS, load_docx, load_pdf, load_txt
 from src.rag_system import RAGSystem
 
 
@@ -300,6 +301,50 @@ def documents(request: Request) -> list[dict[str, Any]]:
     if session_role != "admin":
         raise HTTPException(status_code=403, detail="Admin access is required.")
     return list_document_records(get_database_path())
+
+
+@app.get("/documents/{filename}/preview")
+def preview_document(request: Request, filename: str) -> dict[str, Any]:
+    if get_session_role(request) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access is required.")
+
+    if Path(filename).name != filename or filename in {".", ".."}:
+        raise HTTPException(status_code=400, detail="Invalid document filename.")
+
+    docs_folder = Path(os.getenv("DOCS_FOLDER", "data/documents")).resolve()
+    target = (docs_folder / filename).resolve()
+    if target.parent != docs_folder:
+        raise HTTPException(status_code=400, detail="Invalid document filename.")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    extension = target.suffix.lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Preview is not supported for this file type.")
+
+    try:
+        if extension in {".txt", ".text"}:
+            return {
+                "filename": filename,
+                "file_type": extension[1:].upper(),
+                "content": load_txt(str(target)),
+            }
+        if extension == ".docx":
+            return {
+                "filename": filename,
+                "file_type": "DOCX",
+                "content": load_docx(str(target)),
+            }
+        return {
+            "filename": filename,
+            "file_type": "PDF",
+            "pages": load_pdf(str(target)),
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="The document could not be read for preview.",
+        ) from exc
 
 
 @app.post("/documents/upload")
