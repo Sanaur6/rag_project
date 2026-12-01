@@ -27,9 +27,21 @@ app = FastAPI(
     version="1.0.0",
     description="HTTP API for querying company policy documents.",
 )
+allowed_origins = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+configured_origins = os.getenv("FRONTEND_URL", "")
+if configured_origins:
+    allowed_origins.extend(
+        origin.strip()
+        for origin in configured_origins.split(",")
+        if origin.strip()
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=list(dict.fromkeys(allowed_origins)),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -67,10 +79,11 @@ def require_access_token(
     session_role = validate_login_session(token, get_database_path()) if token else None
 
     if session_role:
+        assert token is not None
         return token
 
     expected_token = os.getenv("APP_ACCESS_TOKEN")
-    if expected_token and token_matches(token, expected_token):
+    if expected_token and token and token_matches(token, expected_token):
         return token
 
     if not expected_token and not token:
@@ -240,13 +253,14 @@ def login(request: LoginRequest, response: Response) -> dict[str, str]:
         raise HTTPException(status_code=401, detail="Unsupported role.")
 
     token, expires_at = create_login_session(role, get_database_path())
+    cookie_secure = os.getenv("APP_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
         value=token,
         expires=expires_at,
         httponly=True,
-        samesite="lax",
-        secure=False,
+        samesite="none" if cookie_secure else "lax",
+        secure=cookie_secure,
     )
     return {"status": "ok", "role": role}
 
@@ -256,7 +270,13 @@ def logout(request: Request, response: Response) -> dict[str, str]:
     token = get_request_token(request)
     if token:
         revoke_login_session(token, get_database_path())
-    response.delete_cookie(key=AUTH_COOKIE_NAME, httponly=True, samesite="lax")
+    cookie_secure = os.getenv("APP_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}
+    response.delete_cookie(
+        key=AUTH_COOKIE_NAME,
+        httponly=True,
+        samesite="none" if cookie_secure else "lax",
+        secure=cookie_secure,
+    )
     return {"status": "ok"}
 
 
@@ -355,6 +375,8 @@ async def upload_document(request: Request, file: UploadFile = File(...)) -> dic
 
     docs_folder = Path(os.getenv("DOCS_FOLDER", "data/documents"))
     docs_folder.mkdir(parents=True, exist_ok=True)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename is required.")
     destination = docs_folder / Path(file.filename).name
     content = await file.read()
     destination.write_bytes(content)
